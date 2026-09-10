@@ -459,7 +459,7 @@ impl Exec {
                 Ok(false)
             }
         } else {
-            Ok(true)
+            Ok(!sig.is_empty())
         }
     }
 
