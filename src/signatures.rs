@@ -1,5 +1,5 @@
 use bitcoin::secp256k1::{self, PublicKey, XOnlyPublicKey};
-use bitcoin::sighash::{Annex, EcdsaSighashType, Prevouts, TapSighashType};
+use bitcoin::sighash::{Annex, EcdsaSighashType, Prevouts, TapSighashType, TaprootError};
 
 use crate::*;
 
@@ -77,23 +77,25 @@ impl Exec {
             (sig, TapSighashType::Default)
         };
 
-        // Invalid x-only points are signature failures, not caller errors.
-        // Check signature size and hash type first, matching Core's ordering.
-        let pk = XOnlyPublicKey::from_slice(pk).map_err(|_| ExecError::SchnorrSig)?;
-
         let (leaf_hash, annex) = self.tx.taproot_annex_scriptleaf.as_ref().unwrap();
-        let sighash = self
-            .sighashcache
-            .taproot_signature_hash(
-                self.tx.input_idx,
-                &Prevouts::All(&self.tx.prevouts),
-                annex
-                    .as_ref()
-                    .map(|a| Annex::new(a).expect("we checked annex prefix before")),
-                Some((*leaf_hash, self.last_codeseparator_pos.unwrap_or(u32::MAX))),
-                hashtype,
-            )
-            .expect("TODO(stevenroose) seems to only happen if prevout index out of bound");
+        let sighash = match self.sighashcache.taproot_signature_hash(
+            self.tx.input_idx,
+            &Prevouts::All(&self.tx.prevouts),
+            annex
+                .as_ref()
+                .map(|a| Annex::new(a).expect("we checked annex prefix before")),
+            Some((*leaf_hash, self.last_codeseparator_pos.unwrap_or(u32::MAX))),
+            hashtype,
+        ) {
+            Ok(sighash) => sighash,
+            Err(TaprootError::SingleMissingOutput(_)) => return Err(ExecError::SchnorrSigHashtype),
+            Err(err) => panic!("invalid transaction context for taproot signature hash: {err}"),
+        };
+
+        // Core computes the sighash before VerifySchnorrSignature validates the x-only point.
+        // This matters for SIGHASH_SINGLE without a corresponding output, which is a
+        // hash-type error.
+        let pk = XOnlyPublicKey::from_slice(pk).map_err(|_| ExecError::SchnorrSig)?;
 
         if SECP.verify_schnorr(&sig, &sighash.into(), &pk) != Ok(()) {
             return Err(ExecError::SchnorrSig);

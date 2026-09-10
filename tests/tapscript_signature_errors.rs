@@ -50,16 +50,24 @@ fn context(script: &ScriptBuf) -> TxTemplate {
     }
 }
 
+fn missing_single_output_context(script: &ScriptBuf) -> TxTemplate {
+    let mut ctx = context(script);
+    let mut second_input = ctx.tx.input[0].clone();
+    second_input.previous_output.vout = 1;
+    ctx.tx.input.push(second_input);
+    ctx.prevouts.push(ctx.prevouts[0].clone());
+    ctx.input_idx = 1;
+    ctx
+}
+
 fn run(raw: Vec<u8>, witness: Vec<Vec<u8>>) -> ExecutionResult {
     let script = ScriptBuf::from_bytes(raw);
-    let mut exec = Exec::new(
-        ExecCtx::Tapscript,
-        Options::default(),
-        context(&script),
-        script,
-        witness,
-    )
-    .unwrap();
+    let ctx = context(&script);
+    run_with_context(script, witness, ctx)
+}
+
+fn run_with_context(script: ScriptBuf, witness: Vec<Vec<u8>>, ctx: TxTemplate) -> ExecutionResult {
+    let mut exec = Exec::new(ExecCtx::Tapscript, Options::default(), ctx, script, witness).unwrap();
     while exec.exec_next().is_ok() {}
     exec.result().unwrap().clone()
 }
@@ -103,6 +111,43 @@ fn signature_size_and_hashtype_errors_precede_invalid_xonly_key() {
             Some(ExecError::SchnorrSigHashtype)
         );
     }
+}
+
+#[test]
+fn missing_sighash_single_output_precedes_xonly_key_validation() {
+    let secp = Secp256k1::new();
+    let valid_key = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&[3; 32]).unwrap())
+        .x_only_public_key()
+        .0
+        .serialize()
+        .to_vec();
+
+    for op in [OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_CHECKSIGADD] {
+        for hashtype in [
+            TapSighashType::Single as u8,
+            TapSighashType::SinglePlusAnyoneCanPay as u8,
+        ] {
+            let mut sig = vec![0; 65];
+            sig[64] = hashtype;
+            for key in [valid_key.clone(), vec![0xff; 32]] {
+                let script = ScriptBuf::from_bytes(vec![op.to_u8()]);
+                let ctx = missing_single_output_context(&script);
+                let result = run_with_context(script, arguments(op.to_u8(), sig.clone(), key), ctx);
+                assert_eq!(result.error, Some(ExecError::SchnorrSigHashtype));
+                assert_eq!(result.opcode, Some(op));
+                assert!(!result.success);
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "invalid transaction context for taproot signature hash")]
+fn malformed_prevouts_remain_a_context_error() {
+    let script = ScriptBuf::from_bytes(vec![OP_CHECKSIG.to_u8()]);
+    let mut ctx = context(&script);
+    ctx.prevouts.clear();
+    run_with_context(script, vec![vec![0; 64], vec![0xff; 32]], ctx);
 }
 
 #[test]
