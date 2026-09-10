@@ -86,7 +86,8 @@ pub struct Options {
     pub verify_csv: bool,
     /// Verify conditionals are minimally encoded.
     pub verify_minimal_if: bool,
-    /// Enfore a strict limit of 1000 total stack items.
+    /// Enforce a strict limit of 1000 total stack items after each instruction,
+    /// and at entry in the Tapscript context.
     pub enforce_stack_limit: bool,
 
     pub experimental: Experimental,
@@ -299,6 +300,8 @@ impl Exec {
         if let Ok(exec) = &mut ret {
             exec.stack = stack;
             exec.altstack = altstack;
+            // The supplied stacks replace the witness as the initial state.
+            exec.stats.max_nb_stack_items = exec.stack.len() + exec.altstack.len();
         }
         ret
     }
@@ -480,6 +483,26 @@ impl Exec {
             return Err(res);
         }
 
+        if self.script_position() == 0 {
+            // ExecuteWitnessScript checks the initial item count for Tapscript
+            // only, and the initial element sizes for both witness versions.
+            if self.ctx == ExecCtx::Tapscript
+                && self.opt.enforce_stack_limit
+                && self.stack.len() + self.altstack.len() > MAX_STACK_SIZE
+            {
+                return self.fail(ExecError::StackSize);
+            }
+            if self.ctx != ExecCtx::Legacy
+                && self
+                    .stack
+                    .iter_str()
+                    .chain(self.altstack.iter_str())
+                    .any(|item| item.len() > MAX_SCRIPT_ELEMENT_SIZE)
+            {
+                return self.fail(ExecError::PushSize);
+            }
+        }
+
         self.current_position = self.script.len() - self.instructions.as_script().len();
         let instruction = match self.instructions.next() {
             Some(Ok(i)) => i,
@@ -541,6 +564,14 @@ impl Exec {
         }
 
         self.update_stats();
+        // This must also cover PushBytes (including OP_0), which never calls
+        // exec_opcode. Record the peak before rejecting the overflowing step.
+        if self.opt.enforce_stack_limit && self.stack.len() + self.altstack.len() > MAX_STACK_SIZE {
+            return match instruction {
+                Instruction::Op(op) => self.failop(ExecError::StackSize, op),
+                Instruction::PushBytes(_) => self.fail(ExecError::StackSize),
+            };
+        }
         Ok(())
     }
 
@@ -1018,10 +1049,6 @@ impl Exec {
 
             // remainder
             _ => return Err(ExecError::BadOpcode),
-        }
-
-        if self.opt.enforce_stack_limit && self.stack.len() + self.altstack.len() > MAX_STACK_SIZE {
-            return Err(ExecError::StackSize);
         }
 
         Ok(())
