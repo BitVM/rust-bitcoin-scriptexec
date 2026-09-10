@@ -78,7 +78,7 @@ pub struct Experimental {
 /// Used to fine-tune different variables during execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// Require data pushes be minimally encoded.
+    /// Require executed data pushes and consumed numbers to be minimally encoded.
     pub require_minimal: bool, //TODO(stevenroose) double check all fRequireMinimal usage in Core
     /// Verify OP_CHECKLOCKTIMEVERIFY.
     pub verify_cltv: bool,
@@ -228,11 +228,9 @@ impl Exec {
 
         // We want to make sure the script is valid so we don't have to throw parsing errors
         // while executing.
-        let instructions = if opt.require_minimal {
-            script.instructions_minimal()
-        } else {
-            script.instructions()
-        };
+        // Minimal-push policy applies only when a push is executed. Parse
+        // syntax here so nonminimal pushes in skipped branches remain valid.
+        let instructions = script.instructions();
         if let Some(err) = instructions.clone().find_map(|res| res.err()) {
             return Err(Error::InvalidScript(err));
         }
@@ -245,11 +243,7 @@ impl Exec {
         // We box alocate the script to get a static Instructions iterator.
         // We will manually drop this allocation in the ops::Drop impl.
         let script = Box::leak(script.into_boxed_script()) as &'static Script;
-        let instructions = if opt.require_minimal {
-            script.instructions_minimal()
-        } else {
-            script.instructions()
-        };
+        let instructions = script.instructions();
 
         //TODO(stevenroose) make this more efficient
         let witness_size =
@@ -501,6 +495,15 @@ impl Exec {
                     return self.fail(ExecError::PushSize);
                 }
                 if exec {
+                    if self.opt.require_minimal
+                        && self.script[self.current_position..]
+                            .instructions_minimal()
+                            .next()
+                            .expect("already parsed instruction")
+                            .is_err()
+                    {
+                        return self.fail(ExecError::MinimalData);
+                    }
                     self.stack.pushstr(p.as_bytes());
                 }
             }
