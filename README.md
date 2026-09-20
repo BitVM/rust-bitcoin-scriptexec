@@ -13,6 +13,16 @@ This project is a work-in-progress mostly attempting to facilitate BitVM develop
 It does not yet fully implement all opcodes, but as a library already gives you pretty
 good insight into the internals of the execution in a step-wise manner.
 
+`OP_CHECKSEQUENCEVERIFY` accepts five-byte ScriptNum operands. Its relative
+lock comparison uses only the type flag (bit 22) and low 16 bits, including
+when the operand exceeds `u32::MAX`; the version and disable-bit rules still
+apply. Regression tests cover these rules, numeric encoding and rejection
+boundaries in legacy, SegWit v0 and Tapscript contexts:
+
+```
+cargo test --locked --test checksequenceverify
+```
+
 
 # Usage
 

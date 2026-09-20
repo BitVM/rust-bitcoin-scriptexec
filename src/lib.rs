@@ -398,11 +398,14 @@ impl Exec {
             None => return false,
         };
 
-        let lock_time =
-            match LockTime::from_consensus(u32::try_from(sequence).expect("sequence is u32")) {
-                Ok(lt) => lt,
-                Err(_) => return false,
-            };
+        // BIP112 accepts five-byte ScriptNums, so the operand can exceed u32.
+        // BIP68 compares only the type flag and low 16 bits. Mask before
+        // narrowing; the caller already checks negativity and the disable bit.
+        let sequence_mask: i64 = (1 << 22) | 0xffff;
+        let lock_time = match LockTime::from_consensus((sequence & sequence_mask) as u32) {
+            Ok(lt) => lt,
+            Err(_) => return false,
+        };
 
         match (lock_time, input_lock_time) {
             (LockTime::Blocks(h1), LockTime::Blocks(h2)) if h1 > h2 => return false,
